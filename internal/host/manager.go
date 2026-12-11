@@ -222,7 +222,10 @@ func resolveCommand(req *StartRequest) error {
 		return errors.New("structured mode requires a supported agent/platform without CLI arguments")
 	}
 	if req.Resume != nil {
-		if req.Kind != "agent" || !supportsStructuredAgent(req.Agent) || (req.Interaction != "auto" && req.Interaction != "structured") || len(req.Args) != 0 ||
+		_, nativeHistory := lookupExternalSessionAdapter(req.Agent)
+		_, builtin := lookupBuiltinAgent(req.Agent)
+		canResume := supportsStructuredAgent(req.Agent) && (nativeHistory || !builtin)
+		if req.Kind != "agent" || !canResume || (req.Interaction != "auto" && req.Interaction != "structured") || len(req.Args) != 0 ||
 			req.Resume.ConversationID == "" || len(req.Resume.ConversationID) > 128 || strings.ContainsAny(req.Resume.ConversationID, "/\\\x00") {
 			return errors.New("native conversation resume requires a valid provider conversation and structured Agent mode")
 		}
@@ -253,14 +256,16 @@ func resolveCommand(req *StartRequest) error {
 		if !terminalSupported && req.Interaction != "structured" {
 			return errors.New("agent terminal is unsupported on this platform")
 		}
-		switch req.Agent {
-		case "codex", "claude", "opencode":
-			req.Command = req.Agent
-		default:
-			if !supportsStructuredAgent(req.Agent) || req.Interaction != "structured" {
-				return errors.New("unknown agent adapter")
+		if executable := agentTerminalExecutable(req.Agent); executable != "" {
+			req.Command = executable
+		} else if adapter, ok := lookupAgentAdapter(req.Agent); ok && req.Interaction == "structured" {
+			if _, builtin := lookupBuiltinAgent(req.Agent); builtin {
+				req.Command = adapter.Executable()
+			} else {
+				req.Command = req.Agent
 			}
-			req.Command = req.Agent
+		} else {
+			return errors.New("agent does not support terminal interaction")
 		}
 	default:
 		return errors.New("kind must be task, terminal, or agent")

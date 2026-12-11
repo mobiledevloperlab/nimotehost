@@ -66,6 +66,9 @@ func (m *Manager) startAuto(req StartRequest, timeout time.Duration) (Session, e
 		return Session{}, errors.New("auto interaction requires a supported agent without CLI arguments")
 	}
 	if !structuredAgentSupported {
+		if agentTerminalExecutable(req.Agent) == "" {
+			return Session{}, errors.New("agent requires structured interaction on a supported platform")
+		}
 		req.Interaction = "terminal"
 		return m.start(req)
 	}
@@ -146,6 +149,9 @@ func (m *Manager) startAuto(req StartRequest, timeout time.Duration) (Session, e
 		// Never fall back to a fresh terminal conversation when the requested
 		// native conversation could not be resumed.
 		return Session{}, fmt.Errorf("native conversation resume failed: %w", err)
+	}
+	if agentTerminalExecutable(req.Agent) == "" {
+		return Session{}, fmt.Errorf("agent structured interface unavailable without terminal fallback: %w", err)
 	}
 	req.Interaction = "terminal"
 	reason := err.Error()

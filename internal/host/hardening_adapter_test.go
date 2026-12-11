@@ -12,7 +12,7 @@ import (
 
 func TestAdapterDescriptorsAndMissingInstallations(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	for name, version := range map[string]int{"codex": 0, "opencode": 1, "claude": 2} {
+	for name, version := range map[string]int{"codex": 0, "opencode": 1, "claude": 2, "gemini-cli": 1, "kimi-code": 1, "deepseek-harness": 1} {
 		d, ok := lookupAgentAdapter(name)
 		if !ok || d.ProtocolVersion() != version {
 			t.Fatal(name, d)
@@ -24,8 +24,10 @@ func TestAdapterDescriptorsAndMissingInstallations(t *testing.T) {
 			t.Fatal("missing adapter reported installed")
 		}
 	}
-	if _, ok := lookupAgentAdapter("unknown"); ok || supportsStructuredAgent("unknown") {
-		t.Fatal("unknown adapter accepted")
+	for _, name := range []string{"unknown", "pi"} {
+		if _, ok := lookupAgentAdapter(name); ok || supportsStructuredAgent(name) {
+			t.Fatal("unexpected structured adapter", name)
+		}
 	}
 	caps := capabilities("host")
 	if !caps.Features["device_session_acl_v1"] || !caps.Features["resource_limits_v1"] || caps.Features["hard_cpu_limit"] != nativeQuotasSupported || caps.Features["hard_memory_limit"] != nativeQuotasSupported {
@@ -58,7 +60,7 @@ func TestAdapterVersionProbeIsBoundedAndExplicit(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	for name, info := range InspectAgents(ctx) {
-		if info.ProbeStatus != "canceled" {
+		if (info.Installed && info.ProbeStatus != "canceled") || (!info.Installed && info.ProbeStatus != "not_installed") {
 			t.Fatal(name, info)
 		}
 	}
