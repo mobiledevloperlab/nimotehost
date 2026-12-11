@@ -34,7 +34,7 @@ func bundle(t *testing.T, id string) (string, string) {
 	sum = sha256.Sum256(b)
 	return dir, hex.EncodeToString(sum[:])
 }
-func fakeLauncher(count *atomic.Int32) Launcher {
+func fakeLauncher(count *atomic.Int32, waiting ...chan struct{}) Launcher {
 	return func(ctx context.Context, path, dir string) (*Connection, error) {
 		count.Add(1)
 		input, hostWrite := io.Pipe()
@@ -45,6 +45,12 @@ func fakeLauncher(count *atomic.Int32) Launcher {
 			defer close(done)
 			_ = sdk.Serve(ctx, input, output, func(ctx context.Context, name string, raw json.RawMessage, progress func(float64)) (any, error) {
 				if string(raw) == `{"wait":true}` {
+					if len(waiting) > 0 {
+						select {
+						case waiting[0] <- struct{}{}:
+						default:
+						}
+					}
 					<-ctx.Done()
 					return nil, ctx.Err()
 				}
@@ -97,7 +103,8 @@ func waitResult(t *testing.T, r *Runtime, id string) Invocation {
 }
 func TestRuntimeLifecycleConcurrencyRecovery(t *testing.T) {
 	var launches atomic.Int32
-	r, err := New(filepath.Join(t.TempDir(), "plugins"), "epoch", fakeLauncher(&launches))
+	waiting := make(chan struct{}, 1)
+	r, err := New(filepath.Join(t.TempDir(), "plugins"), "epoch", fakeLauncher(&launches, waiting))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +154,11 @@ func TestRuntimeLifecycleConcurrencyRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(30 * time.Millisecond)
+	select {
+	case <-waiting:
+	case <-time.After(6 * time.Second):
+		t.Fatal("plugin did not start invocation")
+	}
 	if err = r.Cancel(run.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -162,10 +173,16 @@ func TestRuntimeLifecycleConcurrencyRecovery(t *testing.T) {
 	if waitResult(t, r, next.ID).State != "succeeded" {
 		t.Fatal("other plugin affected")
 	}
-	waitReady(t, r, "first")
-	if launches.Load() < 3 {
-		t.Fatal("plugin was not recovered")
+	// A canceled invocation is marked complete before the supervisor has
+	// restarted its connection. Wait for the relaunch, not the old ready state.
+	deadline := time.Now().Add(6 * time.Second)
+	for launches.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
 	}
+	if launches.Load() < 3 {
+		t.Fatal("plugin was not relaunched")
+	}
+	waitReady(t, r, "first")
 	page := r.Events("epoch", 0)
 	if page.Resync || len(page.Events) == 0 {
 		t.Fatal(page)
