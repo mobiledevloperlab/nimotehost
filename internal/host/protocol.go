@@ -36,14 +36,33 @@ type Capabilities struct {
 
 func capabilities(hostID string) Capabilities {
 	tools := make(map[string]string)
-	for _, tool := range []string{"git", "docker", "sh", "bash", "zsh", "pwsh", "powershell", "cmd", "go", "python3", "node", "codex", "claude", "opencode", "claude-agent-acp", "gh"} {
+	for _, tool := range []string{"git", "docker", "sh", "bash", "zsh", "pwsh", "powershell", "cmd", "go", "python3", "node", "gh"} {
 		if path, _, err := resolveTool(tool, false); err == nil {
 			tools[tool] = path
 		}
 	}
+	agents := installedAgents()
+	for _, agent := range builtinAgents {
+		info := agents[agent.id]
+		if info.CLIDiscovered {
+			tools[agent.terminalExecutable] = info.CLIPath
+		}
+		if info.Installed && agent.adapter.executable != "" {
+			tools[agent.adapter.executable] = info.Path
+		}
+	}
 	_, claudeAdapter := tools["claude-agent-acp"]
 	caps := Capabilities{Version: Version, Protocol: Protocol, MinProtocol: Protocol, Platform: runtime.GOOS, Arch: runtime.GOARCH, HostID: hostID,
-		Features: map[string]bool{"rpc_error_details_v1": true, "agent_history_aggregate_v1": true, "workspace_conflicts_v1": true, "isolated_worktree_v1": true, "task_verification_v1": true, "agent_inbox_v1": true, "output_resync_v1": true, "device_session_acl_v1": true, "device_safe_control_v1": true, "hard_process_limit": nativeQuotasSupported, "state_recovery_v1": true, "resource_limits_v1": true, "hard_cpu_limit": nativeQuotasSupported, "hard_memory_limit": nativeQuotasSupported, "session_activity_v1": true, "session_task_v1": true, "mutation_idempotency_v1": true, "mutation_expiry_v1": true, "agent_status_v1": true, "session_disconnect_survival": true, "session_restart_survival": false, "rpc_stream": true, "rolling_output": true, "idle_shutdown": true, "tasks": true, "output_replay": true, "events": true, "environment": true, "terminal": terminalSupported, "agent_terminal": terminalSupported, "agent_structured_approval": false, "public_transport": false, "codex_structured": structuredAgentSupported, "codex_structured_auto": structuredAgentSupported, "agent_events_v1": true, "agent_controls_v1": true, "agent_execution_policy_v1": true, "agent_cold_start_wait": true, "agent_history_v1": structuredAgentSupported && (tools["codex"] != "" || tools["opencode"] != "" || claudeAdapter), "codex_history_v1": structuredAgentSupported && tools["codex"] != "", "opencode_history_v1": structuredAgentSupported && tools["opencode"] != "", "claude_history_v1": structuredAgentSupported && claudeAdapter, "opencode_structured": structuredAgentSupported, "opencode_structured_auto": structuredAgentSupported, "claude_structured": structuredAgentSupported && claudeAdapter, "claude_structured_auto": structuredAgentSupported && claudeAdapter}, Tools: tools, Agents: installedAgents()}
+		Features: map[string]bool{"rpc_error_details_v1": true, "agent_history_aggregate_v1": true, "workspace_conflicts_v1": true, "isolated_worktree_v1": true, "task_verification_v1": true, "agent_inbox_v1": true, "output_resync_v1": true, "device_session_acl_v1": true, "device_safe_control_v1": true, "hard_process_limit": nativeQuotasSupported, "state_recovery_v1": true, "resource_limits_v1": true, "hard_cpu_limit": nativeQuotasSupported, "hard_memory_limit": nativeQuotasSupported, "session_activity_v1": true, "session_task_v1": true, "mutation_idempotency_v1": true, "mutation_expiry_v1": true, "agent_status_v1": true, "session_disconnect_survival": true, "session_restart_survival": false, "rpc_stream": true, "rolling_output": true, "idle_shutdown": true, "tasks": true, "output_replay": true, "events": true, "environment": true, "terminal": terminalSupported, "agent_terminal": terminalSupported, "agent_structured_approval": false, "public_transport": false, "codex_structured": structuredAgentSupported, "codex_structured_auto": structuredAgentSupported, "agent_events_v1": true, "agent_controls_v1": true, "agent_execution_policy_v1": true, "agent_cold_start_wait": true, "agent_history_v1": structuredAgentSupported && (tools["codex"] != "" || tools["opencode"] != "" || claudeAdapter), "codex_history_v1": structuredAgentSupported && tools["codex"] != "", "opencode_history_v1": structuredAgentSupported && tools["opencode"] != "", "claude_history_v1": structuredAgentSupported && claudeAdapter, "opencode_structured": structuredAgentSupported, "opencode_structured_auto": structuredAgentSupported, "claude_structured": structuredAgentSupported && claudeAdapter, "claude_structured_auto": structuredAgentSupported && claudeAdapter}, Tools: tools, Agents: agents}
+	for _, agent := range builtinAgents {
+		info := caps.Agents[agent.id]
+		caps.Features[agent.id+"_terminal"] = terminalSupported && info.CLIDiscovered
+		// Preserve the three original structured flags for protocol-1 clients.
+		if _, legacy := caps.Features[agent.id+"_structured"]; !legacy && agent.adapter.executable != "" {
+			caps.Features[agent.id+"_structured"] = structuredAgentSupported && info.Installed
+			caps.Features[agent.id+"_structured_auto"] = structuredAgentSupported && terminalSupported && info.Installed && info.CLIDiscovered
+		}
+	}
 	caps.Features["external_session_metadata_v1"] = true
 	caps.Features["tool_environment_v1"] = activeToolEnvironment.Load() != nil
 	caps.Features["terminal_input_stream_v1"] = true
@@ -68,7 +87,7 @@ type StartRequest struct {
 	Command         string       `json:"command"`
 	Args            []string     `json:"args"`
 	Directory       string       `json:"directory"`
-	Agent           string       `json:"agent"` // codex, claude, opencode
+	Agent           string       `json:"agent"` // built-in provider ID or an installed structured extension
 	Resume          *AgentResume `json:"resume,omitempty"`
 }
 
