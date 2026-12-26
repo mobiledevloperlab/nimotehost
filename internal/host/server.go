@@ -409,7 +409,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if !readJSON(w, r, &req) {
 				return
 			}
-			if req.Kind == "agent" && req.Interaction == "auto" {
+			if req.waitsForAgent() {
 				// The server's normal 10-second write deadline must not cut off
 				// a valid cold start. Read and all other RPC deadlines stay short.
 				err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(agentCreateResponseTimeout))

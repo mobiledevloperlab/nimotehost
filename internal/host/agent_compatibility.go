@@ -52,11 +52,21 @@ func (m *Manager) Start(req StartRequest) (Session, error) {
 	})
 }
 
+// Returning an ID before the Agent has acknowledged it can falsely report
+// success on CLIs that only support new sessions.
+func (req StartRequest) waitsForAgent() bool {
+	return req.Kind == "agent" && (req.Interaction == "auto" ||
+		(req.Interaction == "structured" && req.Resume != nil && negotiatedACPHistory(req.Agent)))
+}
+
 func (m *Manager) startRequest(req StartRequest) (Session, error) {
-	if req.Interaction != "auto" {
-		return m.start(req)
+	if req.Interaction == "auto" {
+		return m.startAuto(req, agentStartupTimeout)
 	}
-	return m.startAuto(req, agentStartupTimeout)
+	if req.waitsForAgent() {
+		return m.startAndWait(req, agentStartupTimeout)
+	}
+	return m.start(req)
 }
 func (m *Manager) startAuto(req StartRequest, timeout time.Duration) (Session, error) {
 	if req.ExecutionPolicy != "" && req.ExecutionPolicy != "confirm" {
@@ -73,6 +83,12 @@ func (m *Manager) startAuto(req StartRequest, timeout time.Duration) (Session, e
 		return m.start(req)
 	}
 	req.Interaction = "structured"
+	return m.startAndWait(req, timeout)
+}
+
+// Only auto starts may fall back to a terminal. Exact resumes return an error
+// after cleanup if the provider cannot acknowledge the requested thread.
+func (m *Manager) startAndWait(req StartRequest, timeout time.Duration) (Session, error) {
 	record, err := m.start(req)
 	if errors.Is(err, errResourceLimit) || (err != nil && (m.nativeConstraints() || req.Identity != nil)) {
 		return Session{}, err

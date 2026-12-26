@@ -120,7 +120,7 @@ func rpcHTTPClient(req RPCRequest) *http.Client {
 
 	if req.Method == http.MethodPost && path == "/v1/sessions" {
 		var body StartRequest
-		if json.Unmarshal(req.Body, &body) == nil && body.Kind == "agent" && body.Interaction == "auto" {
+		if json.Unmarshal(req.Body, &body) == nil && body.waitsForAgent() {
 			client := *loopbackClient
 			client.Timeout = agentCreateRPCTimeout
 			return &client

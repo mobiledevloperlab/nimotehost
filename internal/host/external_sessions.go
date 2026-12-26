@@ -4,6 +4,7 @@ package host
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 )
 
@@ -53,8 +54,19 @@ type protocolSessionAdapter struct {
 	agent string
 }
 
+// Keep legacy default selection order. History support never implies live attachment.
+var historyProviders = []string{"codex", "opencode", "claude", "gemini-cli", "kimi-code", "deepseek-harness"}
+
+func negotiatedACPHistory(agent string) bool {
+	switch agent {
+	case "gemini-cli", "kimi-code", "deepseek-harness":
+		return true
+	}
+	return false
+}
+
 func lookupExternalSessionAdapter(agent string) (externalSessionAdapter, bool) {
-	if agent != "codex" && agent != "claude" && agent != "opencode" {
+	if !slices.Contains(historyProviders, agent) {
 		return nil, false
 	}
 	if _, ok := lookupAgentAdapter(agent); !ok {
@@ -119,6 +131,12 @@ func describeExternalSessions(items []map[string]any, sessions []Session) {
 			continue
 		}
 		caps := adapter.SessionCapabilities()
+		if negotiatedACPHistory(agent) {
+			// A second projection after aggregate sorting must retain negotiated limits.
+			if negotiated, ok := item["session_capabilities"].(ExternalSessionCapabilities); ok {
+				caps = negotiated
+			}
+		}
 		caps.Discovery = "supported" // This individual native query succeeded.
 		nativeClaude := agent == "claude" && item["status_source"] == "claude_agents_json"
 		connection, liveQuery := item["external_connection"].(ExternalConnection)

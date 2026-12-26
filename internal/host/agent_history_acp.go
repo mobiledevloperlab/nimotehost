@@ -24,10 +24,39 @@ import (
 // while callbacks repeatedly marshal tool details.
 const maxACPHistoryReplayBytes = 4 << 20
 
+// ACP v1 list and resume are optional object-valued extensions. Do not
+// interpret false, null or a missing field as a supported operation.
+type acpInitialization struct {
+	ProtocolVersion   int `json:"protocolVersion"`
+	AgentCapabilities struct {
+		LoadSession         bool `json:"loadSession"`
+		SessionCapabilities struct {
+			List   json.RawMessage `json:"list"`
+			Resume json.RawMessage `json:"resume"`
+		} `json:"sessionCapabilities"`
+	} `json:"agentCapabilities"`
+}
+
+func (i acpInitialization) canList() bool {
+	return bytes.HasPrefix(bytes.TrimSpace(i.AgentCapabilities.SessionCapabilities.List), []byte("{"))
+}
+func (i acpInitialization) restoreMethod() string {
+	if bytes.HasPrefix(bytes.TrimSpace(i.AgentCapabilities.SessionCapabilities.Resume), []byte("{")) {
+		return "session/resume"
+	}
+	if i.AgentCapabilities.LoadSession {
+		return "session/load"
+	}
+	return ""
+}
+
+var errUnsupportedACPHistory = errors.New("ACP history method not advertised")
+
 type acpHistoryReplay struct {
-	updates   []json.RawMessage
-	bytes     int
-	truncated bool
+	initialized acpInitialization
+	updates     []json.RawMessage
+	bytes       int
+	truncated   bool
 }
 
 // ACP providers own their session stores. The Host asks their documented ACP
@@ -76,14 +105,18 @@ func acpHistoryRPC(ctx context.Context, agent, cwd, method string, params any) (
 	close(reader.configured)
 	// Killing and reaping the child closes stdout and shuts down the SDK reader.
 	version := adapter.ProtocolVersion()
-	initialized, err := acp.SendRequest[struct {
-		ProtocolVersion int `json:"protocolVersion"`
-	}](conn, ctx, "initialize", acpInitializeParams(version, "nimotehost_history"))
+	initialized, err := acp.SendRequest[acpInitialization](conn, ctx, "initialize", acpInitializeParams(version, "nimotehost_history"))
 	if err != nil {
 		return nil, acpHistoryReplay{}, err
 	}
 	if initialized.ProtocolVersion != version {
 		return nil, acpHistoryReplay{}, errors.New("unsupported ACP history protocol version")
+	}
+	if negotiatedACPHistory(agent) {
+		if (method == "session/list" && !initialized.canList()) ||
+			(method == "session/load" && !initialized.AgentCapabilities.LoadSession) {
+			return nil, acpHistoryReplay{}, errUnsupportedACPHistory
+		}
 	}
 	result, err := acp.SendRequest[json.RawMessage](conn, ctx, method, params)
 	if err != nil {
@@ -92,6 +125,7 @@ func acpHistoryRPC(ctx context.Context, agent, cwd, method string, params any) (
 	updatesMu.Lock()
 	snapshot := replay
 	updatesMu.Unlock()
+	snapshot.initialized = initialized
 	return result, snapshot, nil
 }
 
@@ -107,11 +141,26 @@ func listACPHistory(ctx context.Context, agent, cwd, cursor string) (codexHistor
 		}
 		params["cursor"] = string(raw)
 	}
-	result, _, err := acpHistoryRPC(ctx, agent, cwd, "session/list", params)
+	result, replay, err := acpHistoryRPC(ctx, agent, cwd, "session/list", params)
 	if err != nil {
 		return codexHistoryPage{}, err
 	}
-	return projectACPSessions(agent, result)
+	page, err := projectACPSessions(agent, result)
+	if err != nil || !negotiatedACPHistory(agent) {
+		return page, err
+	}
+	caps := protocolSessionAdapter{agent: agent}.SessionCapabilities()
+	if !replay.initialized.AgentCapabilities.LoadSession {
+		caps.History, caps.HistoryMode = "unsupported", "unavailable"
+	}
+	if replay.initialized.restoreMethod() == "" {
+		caps.Resume = "unsupported"
+	}
+	for _, row := range page.Items {
+		row["resumable"] = caps.Resume != "unsupported"
+		row["session_capabilities"] = caps
+	}
+	return page, nil
 }
 
 func projectACPSessions(agent string, result json.RawMessage) (codexHistoryPage, error) {
@@ -176,11 +225,7 @@ func readACPHistory(ctx context.Context, agent, id, cwd string) (map[string]any,
 	if err != nil {
 		return nil, err
 	}
-	var acknowledgement struct {
-		SessionID string `json:"sessionId"`
-	}
-	if json.Unmarshal(result, &acknowledgement) != nil || !bytes.HasPrefix(bytes.TrimSpace(result), []byte("{")) ||
-		acknowledgement.SessionID != "" && acknowledgement.SessionID != id {
+	if _, err := acknowledgedACPSession(result, id); err != nil {
 		return nil, errors.New("ACP history acknowledged a different or invalid conversation")
 	}
 	transcript := historyTranscript{Items: []map[string]any{}}

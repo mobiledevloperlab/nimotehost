@@ -1,6 +1,6 @@
 # External Agent session discovery and continuation
 
-Updated: 2026-11-17. Supported connection paths are implemented, but native-platform and phone acceptance still has gaps. History reads, resuming an original ID, and controlling an existing process are separate capabilities.
+Updated: 2026-12-25. Supported connection paths are implemented, but native-platform and phone acceptance still has gaps. History reads, resuming an original ID, and controlling an existing process are separate capabilities.
 
 ## Architecture and reuse
 
@@ -36,6 +36,7 @@ JSON-RPC uses `acp-go-sdk`, WebSocket uses `coder/websocket`, HTTP/Basic/JSON/ti
 | OpenCode ACP | Existing list/load replay | ACP v1 `session/load` | Does not claim control of another process |
 | OpenCode `opencode-http-v1` | Existing `/session`, `/session/status`, messages/tools | Same session ID, no create/fork | `/prompt_async`, native `/permission`, once/reject, `/abort`, SSE/snapshot recovery; fixtures passed, real version pending |
 | OpenCode `opencode-http-v2` | Existing `/api/session`, state and paginated messages | Same ID, no create/fork | Prompt/pending/once/reject/interrupt/SSE/snapshot recovery implemented; fixture-only acceptance |
+| Gemini CLI, Kimi Code CLI, DeepSeek Harness | ACP v1 list when advertised. Transcript replay requires loadSession | Prefer session/resume, otherwise session/load when declared | No independent process attachment. Tested with isolated protocol peers |
 | Antigravity and others | No adapter | Unsupported | Unsupported |
 
 States are `supported/conditional/unsupported`. Installation or a listed ID does not prove live control. Legacy `resumable` remains, but resume requires a successful handshake. `live_transports` enumerates explicitly selectable paths; history is not marked controllable without endpoint/native-session evidence.
@@ -84,7 +85,7 @@ Connected sessions reuse `agent-state`, output, activity, `agent-message` and `/
 | Session `external` | Persisted credential-free identity; old clients retain existing fields. Older strict readers may reject it: retain backups and compatible binaries before downgrade |
 | Aggregate `partial` | Transient failures retain provider cursors without rereading completed providers; persistent failures need backoff |
 
-Existing GET history remains; omitted agent defaults toward Codex and `agent=all` aggregates three providers. Ties sort by Agent/ID and the largest aggregate cursor round-trips.
+Existing GET history remains; omitted agent defaults toward Codex and `agent=all` aggregates up to six installed providers. Ties sort by Agent/ID and the largest aggregate cursor round-trips.
 
 ## State, approvals and reconnect
 
@@ -110,3 +111,9 @@ The earlier conclusion that Claude lacked any local attach entrypoint was too br
 Local installation: Claude Code 2.1.311 at `~/.local/bin/claude`, ACP 0.107.3 under `~/.local/share/nimotehost-claude-acp`, launcher `~/.local/bin/claude-agent-acp`. Upstream `CLAUDE_CODE_EXECUTABLE` reuses the CLI, preserving explicit user overrides. Existing npm packages add no Node dependency to the Go module. Global installation exhausted disk while unpacking optional binaries and rolled back; isolated installation succeeded and temporary caches were removed. Installation does not log in or run model work.
 
 Pending: real OpenCode, broader Claude/ACP/external-model matrices, Linux/Windows native execution, phones/tablets/real SSH, long workloads and complex tools. The independent phone repository still needs new attach parameters; this Host change does not modify it. The only new direct dependency was cached `github.com/coder/websocket v1.8.14` for official handshake/framing/limits/close, not a new daemon, public service or tunnel.
+
+### Negotiated ACP v1 history
+
+For `gemini-cli`, `kimi-code` and `deepseek-harness`, the per-provider history flag indicates that Host can launch the installed adapter for a capability query. Polling Host capabilities does not start external programs. Host checks `sessionCapabilities.list` on each list request. A provider without that method cannot block aggregate pagination or cause endless retries. Check each returned row for transcript and resume support.
+
+An explicit transcript read requires `loadSession`. A provider declaring only `sessionCapabilities.resume` can continue by ID without replay. A structured resume waits for acknowledgement of the original ID and never starts a replacement conversation on failure. An empty response object preserves the requested ID. An explicitly null, empty or different ID fails. Pi remains terminal-only.

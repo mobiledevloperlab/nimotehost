@@ -45,7 +45,7 @@ func TestPriorityAgentLaunchers(t *testing.T) {
 			if !info.Installed || info.CLIDiscovered != tt.terminal || caps.Tools[tt.executable] != executable ||
 				caps.Features[tt.id+"_terminal"] != tt.terminal || caps.Features[tt.id+"_structured"] != (tt.acpArgs != "") ||
 				caps.Features[tt.id+"_structured_auto"] != (tt.terminal && tt.acpArgs != "") ||
-				info.SessionCapabilities.Resume != "unsupported" || caps.Features[tt.id+"_history_v1"] {
+				(info.SessionCapabilities.Resume == "conditional") != (tt.acpArgs != "") || caps.Features[tt.id+"_history_v1"] != (tt.acpArgs != "") {
 				t.Fatal("unexpected provider capabilities", info, caps.Features)
 			}
 			m := newTestManager(t)
@@ -97,7 +97,7 @@ func TestPriorityAgentLaunchers(t *testing.T) {
 				t.Fatal("structured text missing", string(data))
 			}
 			req.Interaction = "structured"
-			req.Resume = &AgentResume{ConversationID: "fake-acp"}
+			req.Resume = &AgentResume{ConversationID: "other-session"}
 			if _, err = m.Start(req); err == nil {
 				t.Fatal("unadvertised native resume accepted")
 			}

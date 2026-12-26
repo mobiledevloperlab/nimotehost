@@ -28,6 +28,28 @@ func (a *structuredAgent) initializeACP() error {
 	return a.send(map[string]any{"id": "host-init", "method": "initialize", "params": acpInitializeParams(version, "nimotehost")})
 }
 
+// A load/resume response may omit sessionId. An explicit ID must confirm
+// the requested session, including when reading a history replay.
+func acknowledgedACPSession(payload json.RawMessage, requested string) (string, error) {
+	var ack struct {
+		SessionID json.RawMessage `json:"sessionId"`
+	}
+	if json.Unmarshal(payload, &ack) != nil || !bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
+		return "", errors.New("invalid ACP session acknowledgement")
+	}
+	if ack.SessionID == nil && requested != "" {
+		return requested, nil
+	}
+	var id string
+	if json.Unmarshal(ack.SessionID, &id) != nil || id == "" {
+		return "", errors.New("ACP did not return a session ID")
+	}
+	if requested != "" && id != requested {
+		return "", errors.New("ACP resumed a different conversation")
+	}
+	return id, nil
+}
+
 // receiveACPResult projects SDK results into Host session state. IDs here are
 // local operation names; the SDK exclusively owns wire IDs and correlations.
 func (a *structuredAgent) receiveACPResult(id string, payload, rpcError json.RawMessage) {
@@ -54,9 +76,7 @@ func (a *structuredAgent) receiveACPResult(id string, payload, rpcError json.Raw
 	}
 	switch id {
 	case "host-init":
-		var result struct {
-			ProtocolVersion int `json:"protocolVersion"`
-		}
+		var result acpInitialization
 		if json.Unmarshal(payload, &result) != nil || result.ProtocolVersion == 0 || result.ProtocolVersion != a.acp.version {
 			a.completeStartup(errors.New("agent did not negotiate supported ACP v1"))
 			return
@@ -65,7 +85,13 @@ func (a *structuredAgent) receiveACPResult(id string, payload, rpcError json.Raw
 		params := map[string]any{"cwd": a.cwd, "mcpServers": []any{}}
 		if a.resumeConversation != "" {
 			method = "session/load"
-			if a.provider == "claude" {
+			if negotiatedACPHistory(a.provider) {
+				method = result.restoreMethod()
+				if method == "" {
+					a.completeStartup(errors.New("agent did not advertise ACP session resume or load"))
+					return
+				}
+			} else if a.provider == "claude" {
 				method = "session/resume"
 			}
 			params["sessionId"] = a.resumeConversation
@@ -74,26 +100,12 @@ func (a *structuredAgent) receiveACPResult(id string, payload, rpcError json.Raw
 			a.completeStartup(err)
 		}
 	case "host-session":
-		var result struct {
-			SessionID string `json:"sessionId"`
-		}
-		if json.Unmarshal(payload, &result) != nil || !bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
-			a.completeStartup(errors.New("invalid ACP session acknowledgement"))
+		sessionID, err := acknowledgedACPSession(payload, a.resumeConversation)
+		if err != nil {
+			a.completeStartup(err)
 			return
 		}
-		// ACP load/resume returns an empty object, retaining the requested ID.
-		if a.resumeConversation != "" {
-			if result.SessionID != "" && result.SessionID != a.resumeConversation {
-				a.completeStartup(errors.New("ACP resumed a different conversation"))
-				return
-			}
-			result.SessionID = a.resumeConversation
-		}
-		if result.SessionID == "" {
-			a.completeStartup(errors.New("ACP did not return a session ID"))
-			return
-		}
-		a.thread = result.SessionID
+		a.thread = sessionID
 		a.configACP(payload)
 		if a.onConversationID != nil {
 			a.onConversationID(a.thread)
