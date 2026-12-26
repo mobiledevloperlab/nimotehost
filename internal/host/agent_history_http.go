@@ -5,7 +5,6 @@ package host
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -85,17 +84,15 @@ func (s *Server) serveAgentHistory(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if agent == "" {
-			agent = "codex"
-			if !caps.Features["codex_history_v1"] {
-				if caps.Features["opencode_history_v1"] {
-					agent = "opencode"
-				} else if caps.Features["claude_history_v1"] {
-					agent = "claude"
+			for _, id := range historyProviders {
+				if caps.Features[id+"_history_v1"] {
+					agent = id
+					break
 				}
 			}
 		}
-		feature := map[string]string{"codex": "codex_history_v1", "opencode": "opencode_history_v1", "claude": "claude_history_v1"}[agent]
-		if feature == "" || !caps.Features[feature] {
+		adapter, ok := lookupExternalSessionAdapter(agent)
+		if !ok || !caps.Features[agent+"_history_v1"] {
 			fail(w, 400, "native history is not supported for this Agent")
 			return
 		}
@@ -115,7 +112,6 @@ func (s *Server) serveAgentHistory(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		var err error
 		var page codexHistoryPage
-		adapter, _ := lookupExternalSessionAdapter(agent)
 		page, err = adapter.ListSessions(ctx, directory, r.URL.Query().Get("cursor"))
 		if err != nil {
 			fail(w, 503, agent+" history is temporarily unavailable")
@@ -147,28 +143,26 @@ func (s *Server) serveAgentHistory(w http.ResponseWriter, r *http.Request) {
 			agent = "codex"
 		}
 		directory := r.URL.Query().Get("directory")
-		var page map[string]any
-		var err error
-		if agent == "codex" && caps.Features["codex_history_v1"] {
-			adapter, _ := lookupExternalSessionAdapter(agent)
-			page, err = adapter.ReadSession(ctx, id, directory, r.URL.Query().Get("cursor"))
-		} else if (agent == "opencode" && caps.Features["opencode_history_v1"]) || (agent == "claude" && caps.Features["claude_history_v1"]) {
-			if !filepath.IsAbs(directory) {
-				err = errors.New("history directory must be absolute")
-			} else if info, statErr := os.Stat(directory); statErr != nil || !info.IsDir() {
-				err = errors.New("history directory is unavailable")
-			} else {
-				adapter, _ := lookupExternalSessionAdapter(agent)
-				page, err = adapter.ReadSession(ctx, id, directory, r.URL.Query().Get("cursor"))
-			}
-		} else {
-			err = errors.New("unsupported provider")
+		adapter, ok := lookupExternalSessionAdapter(agent)
+		if !ok || !caps.Features[agent+"_history_v1"] || !validExternalConversationID(id) {
+			fail(w, 404, "conversation is unavailable")
+			return
 		}
+		if agent != "codex" {
+			if !filepath.IsAbs(directory) {
+				fail(w, 404, "conversation is unavailable")
+				return
+			}
+			if info, statErr := os.Stat(directory); statErr != nil || !info.IsDir() {
+				fail(w, 404, "conversation is unavailable")
+				return
+			}
+		}
+		page, err := adapter.ReadSession(ctx, id, directory, r.URL.Query().Get("cursor"))
 		if err != nil {
 			fail(w, 404, "conversation is unavailable")
 			return
 		}
-		adapter, _ := lookupExternalSessionAdapter(agent)
 		description := adapter.SessionCapabilities()
 		description.History = "supported"
 		page["session_capabilities"] = description

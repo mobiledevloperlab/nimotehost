@@ -10,9 +10,9 @@ import (
 	"sync"
 )
 
-// Three provider cursors can each contain a base64-encoded 4096-byte cursor.
+// Six provider cursors can each contain a base64-encoded 4096-byte cursor.
 // Include the JSON object overhead so every cursor we issue is accepted again.
-const maxAggregateCursorBytes = 20 << 10
+const maxAggregateCursorBytes = 36 << 10
 
 type HistoryAggregate struct {
 	Partial          bool              `json:"partial"`
@@ -25,7 +25,7 @@ type HistoryAggregate struct {
 
 func aggregateHistory(ctx context.Context, cwd, cursor string, installed map[string]AgentInstallation) (HistoryAggregate, error) {
 	adapters := make(map[string]externalSessionAdapter)
-	for _, agent := range []string{"codex", "claude", "opencode"} {
+	for _, agent := range historyProviders {
 		if installed[agent].Installed {
 			if adapter, ok := lookupExternalSessionAdapter(agent); ok {
 				adapters[agent] = adapter
@@ -48,7 +48,7 @@ func aggregateSessionHistory(ctx context.Context, cwd, cursor string, adapters m
 		}
 	}
 	for k := range cursors {
-		if k != "codex" && k != "claude" && k != "opencode" {
+		if _, ok := lookupExternalSessionAdapter(k); !ok {
 			return result, errors.New("invalid aggregate cursor provider")
 		}
 	}
@@ -57,9 +57,9 @@ func aggregateSessionHistory(ctx context.Context, cwd, cursor string, adapters m
 		page  codexHistoryPage
 		err   error
 	}
-	ch := make(chan part, 3)
+	ch := make(chan part, len(historyProviders))
 	var wg sync.WaitGroup
-	for _, agent := range []string{"codex", "claude", "opencode"} {
+	for _, agent := range historyProviders {
 		if adapters[agent] == nil {
 			result.Providers[agent] = "adapter_not_installed"
 			continue
@@ -80,10 +80,17 @@ func aggregateSessionHistory(ctx context.Context, cwd, cursor string, adapters m
 	close(ch)
 	next := map[string]string{}
 	more := false
-	for _, agent := range []string{"codex", "claude", "opencode"} {
-		next[agent] = "__done"
+	for _, agent := range historyProviders {
+		if _, existed := cursors[agent]; existed || adapters[agent] != nil {
+			next[agent] = "__done"
+		}
 	}
 	for p := range ch {
+		if errors.Is(p.err, errUnsupportedACPHistory) {
+			result.Providers[p.agent] = "unavailable_or_protocol_unsupported"
+			result.Partial = true
+			continue // A missing method will not be fixed by fetching the next page.
+		}
 		if p.err != nil {
 			result.Providers[p.agent] = "unavailable_or_protocol_unsupported"
 			result.Partial = true
